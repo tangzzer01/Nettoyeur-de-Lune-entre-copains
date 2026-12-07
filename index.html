@@ -4464,7 +4464,7 @@ function escapeHTML(str) {
             <div class="skill-node-label">${node.name}</div>
           `;
 
-          el.addEventListener('click', (e) => {
+          el.addEventListener('pointerdown', (e) => {
             e.stopPropagation();
             selectedSkillId = node.id;
             renderSkillTree();
@@ -4525,7 +4525,7 @@ function escapeHTML(str) {
           buyBtn.className = 'buy-btn';
           buyBtn.disabled = !canAfford;
           buyBtn.textContent = `Débloquer Rang ${curRank + 1} — ✦ ${nextCost.toLocaleString('fr-FR')}`;
-          buyBtn.addEventListener('click', (e) => {
+          buyBtn.addEventListener('pointerdown', (e) => {
             e.stopPropagation();
             purchaseSkill(selNode.id);
           });
@@ -4732,10 +4732,15 @@ function updateRadar() {
           jetpackCardEl.style.display = 'none';
         }
 
-        if (!skillTreeOverlay.classList.contains('hidden') && Math.floor(gameState.credits) !== lastTreeCreditsSnapshot) {
-          lastTreeCreditsSnapshot = Math.floor(gameState.credits);
-          renderSkillTree();
-        }
+if (!skillTreeOverlay.classList.contains('hidden') && Math.floor(gameState.credits) !== lastTreeCreditsSnapshot) {
+       lastTreeCreditsSnapshot = Math.floor(gameState.credits);
+       document.getElementById('tree-credits-display').textContent = lastTreeCreditsSnapshot.toLocaleString('fr-FR');
+       const selNode = getNodeById(selectedSkillId);
+       const buyBtn = document.querySelector('#insp-action-wrap .buy-btn');
+       if (selNode && buyBtn && !buyBtn.classList.contains('maxed') && isSkillUnlocked(selNode)) {
+         buyBtn.disabled = gameState.credits < getSkillNextCost(selNode);
+       }
+     }
 
         if (pct >= 99.2 && !sectorCompletedPrompted && !mp.isClient) {
           sectorCompletedPrompted = true;
