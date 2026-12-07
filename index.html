@@ -2159,71 +2159,138 @@
 
       const groundGeo = new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE, 280, 280);
       groundGeo.rotateX(-Math.PI / 2);
-// 1. Générateur de texture HD répétable sans couture (Seamless)
-      function createSeamlessRegolithTexture(isClean) {
+// 1. Générateur de textures PBR haute précision (Couleur + Normal Map par pixel)
+      function createHighResRegolithTextures(isClean) {
         const size = 512;
-        const c = document.createElement('canvas');
-        c.width = size;
-        c.height = size;
-        const ctx = c.getContext('2d');
+        const colorCanvas = document.createElement('canvas');
+        colorCanvas.width = size;
+        colorCanvas.height = size;
+        const ctx = colorCanvas.getContext('2d');
 
-        ctx.fillStyle = isClean ? '#16243a' : '#585c64';
+        // Champ de hauteur pour générer une vraie Normal Map millimétrique
+        const heightField = new Float32Array(size * size);
+
+        ctx.fillStyle = isClean ? '#101d30' : '#4a4e57';
         ctx.fillRect(0, 0, size, size);
 
-        // Micro-cailloux et grain haute précision (1 à 2 px)
-        for (let i = 0; i < 45000; i++) {
-          const x = Math.random() * size;
-          const y = Math.random() * size;
-          if (isClean) {
-            ctx.fillStyle = i % 5 === 0 ? 'rgba(125, 211, 252, 0.35)' : 'rgba(15, 23, 42, 0.45)';
-          } else {
-            const v = 42 + Math.floor(Math.random() * 95);
-            ctx.fillStyle = `rgb(${v}, ${v + 1}, ${v + 3})`;
+        // Bruit multi-octaves sans couture (Seamless)
+        const hash = (x, y) => {
+          const n = Math.sin(((x + size) % size) * 127.1 + ((y + size) % size) * 311.7) * 43758.5453;
+          return n - Math.floor(n);
+        };
+
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const fine = hash(x, y);
+            const med = (hash(x >> 1, y >> 1) + hash((x + 1) >> 1, (y + 1) >> 1)) * 0.5;
+            const macro = hash(x >> 3, y >> 3);
+            const h = fine * 0.45 + med * 0.35 + macro * 0.2;
+            heightField[y * size + x] = h;
+
+            if (isClean) {
+              const v = Math.floor(14 + h * 34);
+              const b = Math.floor(38 + h * 68);
+              ctx.fillStyle = `rgb(${v}, ${v + 12}, ${b})`;
+            } else {
+              const v = Math.floor(52 + h * 68);
+              ctx.fillStyle = `rgb(${v}, ${v + 1}, ${v + 3})`;
+            }
+            ctx.fillRect(x, y, 1, 1);
           }
-          ctx.fillRect(x, y, 1.5, 1.5);
         }
 
-        // Petits impacts nets sans bord flou
-        for (let k = 0; k < 180; k++) {
-          const cx = Math.random() * size;
-          const cy = Math.random() * size;
-          const r = 2 + Math.random() * 7;
-          ctx.strokeStyle = isClean ? 'rgba(56, 189, 248, 0.22)' : 'rgba(150, 156, 166, 0.28)';
-          ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.arc(cx, cy, r, 0, Math.PI * 2);
-          ctx.stroke();
+        // Micro-cratères et graviers incrustés (relief réel dans heightField)
+        for (let k = 0; k < 420; k++) {
+          const cx = Math.floor(Math.random() * size);
+          const cy = Math.floor(Math.random() * size);
+          const r = 1.5 + Math.random() * 5.5;
+          const isPebble = k % 3 === 0;
+
+          for (let dy = -Math.ceil(r + 2); dy <= Math.ceil(r + 2); dy++) {
+            for (let dx = -Math.ceil(r + 2); dx <= Math.ceil(r + 2); dx++) {
+              const d = Math.hypot(dx, dy);
+              if (d <= r + 1.5) {
+                const px = (cx + dx + size) % size;
+                const py = (cy + dy + size) % size;
+                const norm = d / r;
+                if (isPebble && norm <= 1) {
+                  heightField[py * size + px] += (1 - norm * norm) * 0.85;
+                } else if (!isPebble) {
+                  if (norm < 1) heightField[py * size + px] -= (1 - norm * norm) * 0.75;
+                  else heightField[py * size + px] += 0.25 * (1 - (norm - 1) / 0.5);
+                }
+              }
+            }
+          }
         }
 
-        const tex = new THREE.CanvasTexture(c);
-        tex.wrapS = THREE.RepeatWrapping;
-        tex.wrapT = THREE.RepeatWrapping;
-        tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-        return tex;
+        // Conversion du heightField en Normal Map RGB haute netteté
+        const normData = new Uint8Array(size * size * 4);
+        const strength = isClean ? 2.2 : 3.6;
+        for (let y = 0; y < size; y++) {
+          const ym = (y - 1 + size) % size;
+          const yp = (y + 1) % size;
+          for (let x = 0; x < size; x++) {
+            const xm = (x - 1 + size) % size;
+            const xp = (x + 1) % size;
+            const dx = (heightField[y * size + xm] - heightField[y * size + xp]) * strength;
+            const dy = (heightField[ym * size + x] - heightField[yp * size + x]) * strength;
+            const inv = 1.0 / Math.hypot(dx, dy, 1.0);
+            const i = (y * size + x) * 4;
+            normData[i] = Math.round((dx * inv * 0.5 + 0.5) * 255);
+            normData[i + 1] = Math.round((dy * inv * 0.5 + 0.5) * 255);
+            normData[i + 2] = Math.round((1.0 * inv * 0.5 + 0.5) * 255);
+            normData[i + 3] = 255;
+          }
+        }
+
+        const maxAniso = renderer.capabilities.getMaxAnisotropy();
+
+        const colorTex = new THREE.CanvasTexture(colorCanvas);
+        colorTex.wrapS = THREE.RepeatWrapping;
+        colorTex.wrapT = THREE.RepeatWrapping;
+        colorTex.anisotropy = maxAniso;
+
+        const normTex = new THREE.DataTexture(normData, size, size, THREE.RGBAFormat);
+        normTex.wrapS = THREE.RepeatWrapping;
+        normTex.wrapT = THREE.RepeatWrapping;
+        normTex.magFilter = THREE.LinearFilter;
+        normTex.minFilter = THREE.LinearMipmapLinearFilter;
+        normTex.generateMipmaps = true;
+        normTex.anisotropy = maxAniso;
+        normTex.needsUpdate = true;
+
+        return { colorTex, normTex };
       }
 
-      const dirtyDetailTex = createSeamlessRegolithTexture(false);
-      const cleanDetailTex = createSeamlessRegolithTexture(true);
+      const dirtyPBR = createHighResRegolithTextures(false);
+      const cleanPBR = createHighResRegolithTextures(true);
 
-      // 2. Matériau du sol avec fusion Haute Définition par Shader
+      // 2. Matériau du sol avec double échantillonnage anti-répétition + micro-relief
       const groundMat = new THREE.MeshStandardMaterial({
         map: terrainTexture,
-        normalMap: normalTexture,
-        normalScale: new THREE.Vector2(1.35, 1.35),
+        normalMap: dirtyPBR.normTex,
+        normalScale: new THREE.Vector2(1.45, 1.45),
         roughnessMap: roughnessTexture,
-        roughness: 0.92,
-        metalness: 0.04
+        roughness: 0.94,
+        metalness: 0.03
       });
 
       groundMat.onBeforeCompile = (shader) => {
-        shader.uniforms.uDirtyDetail = { value: dirtyDetailTex };
-        shader.uniforms.uCleanDetail = { value: cleanDetailTex };
-        shader.uniforms.uTileRepeat = { value: MAP_SIZE / 8.0 }; // 1 tuile HD tous les 8 mètres !
+        shader.uniforms.uDirtyColor = { value: dirtyPBR.colorTex };
+        shader.uniforms.uCleanColor = { value: cleanPBR.colorTex };
+        shader.uniforms.uDirtyNorm = { value: dirtyPBR.normTex };
+        shader.uniforms.uCleanNorm = { value: cleanPBR.normTex };
+        shader.uniforms.uScaleClose = { value: MAP_SIZE / 4.5 };  // Détail millimétrique (1 tuile / 4,5 m)
+        shader.uniforms.uScaleFar = { value: MAP_SIZE / 29.0 };   // Variation macro (casse toute répétition)
 
         shader.fragmentShader = `
-          uniform sampler2D uDirtyDetail;
-          uniform sampler2D uCleanDetail;
-          uniform float uTileRepeat;
+          uniform sampler2D uDirtyColor;
+          uniform sampler2D uCleanColor;
+          uniform sampler2D uDirtyNorm;
+          uniform sampler2D uCleanNorm;
+          uniform float uScaleClose;
+          uniform float uScaleFar;
         ` + shader.fragmentShader;
 
         shader.fragmentShader = shader.fragmentShader.replace(
@@ -2231,16 +2298,47 @@
           `
           #ifdef USE_MAP
             vec4 macroColor = texture2D( map, vUv );
-            vec2 detailUv = vUv * uTileRepeat;
-            vec3 dirtyHD = texture2D( uDirtyDetail, detailUv ).rgb;
-            vec3 cleanHD = texture2D( uCleanDetail, detailUv ).rgb;
+            vec2 uvClose = vUv * uScaleClose;
+            // Rotation légère de la seconde couche pour supprimer totalement l'effet grille
+            vec2 uvFar = mat2(0.8, -0.6, 0.6, 0.8) * (vUv * uScaleFar);
 
-            // Détecte si la zone est nettoyée (dominante bleue) ou poussiéreuse
+            vec3 dirtyMix = mix(
+              texture2D(uDirtyColor, uvClose).rgb,
+              texture2D(uDirtyColor, uvFar).rgb,
+              0.42
+            );
+            vec3 cleanMix = mix(
+              texture2D(uCleanColor, uvClose).rgb,
+              texture2D(uCleanColor, uvFar).rgb,
+              0.38
+            );
+
             float cleanMask = clamp((macroColor.b - macroColor.r) * 3.5, 0.0, 1.0);
-            vec3 hdSurface = mix(dirtyHD, cleanHD, cleanMask);
+            vec3 detailAlbedo = mix(dirtyMix, cleanMix, cleanMask);
 
-            // Fusionne le relief macro (cratères, or doré) avec le grain HD net
-            diffuseColor.rgb *= mix(hdSurface * 1.85, vec3(1.0), 0.25);
+            diffuseColor.rgb = mix(diffuseColor.rgb * detailAlbedo * 2.15, detailAlbedo * 1.15, 0.35);
+          #endif
+          `
+        );
+
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <normal_fragment_maps>',
+          `
+          #ifdef USE_NORMALMAP
+            vec2 nUvClose = vUv * uScaleClose;
+            vec2 nUvFar = mat2(0.8, -0.6, 0.6, 0.8) * (vUv * uScaleFar);
+            vec4 macroC = texture2D( map, vUv );
+            float cMask = clamp((macroC.b - macroC.r) * 3.5, 0.0, 1.0);
+
+            vec3 nDirty = normalize(
+              (texture2D(uDirtyNorm, nUvClose).xyz * 2.0 - 1.0) +
+              (texture2D(uDirtyNorm, nUvFar).xyz * 2.0 - 1.0) * 0.65
+            );
+            vec3 nClean = texture2D(uCleanNorm, nUvClose).xyz * 2.0 - 1.0;
+
+            vec3 mapN = mix(nDirty, nClean, cMask);
+            mapN.xy *= normalScale;
+            normal = perturbNormal2Arb( -vViewPosition, normal, mapN, faceDirection );
           #endif
           `
         );
@@ -2397,6 +2495,51 @@
 
         scene.add(boulderInstancedA);
         scene.add(boulderInstancedB);
+      }
+
+// Champ de 1 200 micro-graviers 3D recyclés autour du joueur
+      const PEBBLE_COUNT = 1200;
+      const pebbleGeo = new THREE.DodecahedronGeometry(0.14, 0);
+      const pebbleMat = new THREE.MeshStandardMaterial({
+        color: 0x5c616b,
+        roughness: 0.92,
+        flatShading: true
+      });
+      const pebbleMesh = new THREE.InstancedMesh(pebbleGeo, pebbleMat, PEBBLE_COUNT);
+      pebbleMesh.receiveShadow = true;
+      scene.add(pebbleMesh);
+
+      const pebbleOffsets = [];
+      for (let i = 0; i < PEBBLE_COUNT; i++) {
+        pebbleOffsets.push({
+          ox: (Math.random() - 0.5) * 90,
+          oz: (Math.random() - 0.5) * 90,
+          rx: Math.random() * Math.PI,
+          ry: Math.random() * Math.PI,
+          sx: 0.5 + Math.random() * 1.6,
+          sy: 0.35 + Math.random() * 0.9,
+          sz: 0.5 + Math.random() * 1.6
+        });
+      }
+      const pebbleDummy = new THREE.Object3D();
+
+      function updateLocalPebbles() {
+        const cell = 90;
+        const half = cell * 0.5;
+        for (let i = 0; i < PEBBLE_COUNT; i++) {
+          const p = pebbleOffsets[i];
+          // Boucle infinie autour du joueur dans un carré de 90x90 m
+          let wx = player.pos.x + ((((p.ox - player.pos.x) % cell) + cell + half) % cell) - half;
+          let wz = player.pos.z + ((((p.oz - player.pos.z) % cell) + cell + half) % cell) - half;
+          const wy = getTerrainHeight(wx, wz);
+
+          pebbleDummy.position.set(wx, wy + 0.03, wz);
+          pebbleDummy.rotation.set(p.rx, p.ry, 0);
+          pebbleDummy.scale.set(p.sx, p.sy, p.sz);
+          pebbleDummy.updateMatrix();
+          pebbleMesh.setMatrixAt(i, pebbleDummy.matrix);
+        }
+        pebbleMesh.instanceMatrix.needsUpdate = true;
       }
 
       function scatterBouldersOnTerrain() {
