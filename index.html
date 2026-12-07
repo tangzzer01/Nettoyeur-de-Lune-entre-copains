@@ -2437,37 +2437,83 @@
 
       let boulderInstancedA, boulderInstancedB;
       function createRealisticLunarRocksAndMountains() {
-        const envGroup = new THREE.Group();
-        const peakGeo = new THREE.ConeGeometry(28, 36, 7);
-        const posAttr = peakGeo.attributes.position;
-        for (let i = 0; i < posAttr.count; i++) {
-          if (posAttr.getY(i) < 10) {
-            posAttr.setX(i, posAttr.getX(i) * (0.8 + Math.random() * 0.4));
-            posAttr.setZ(i, posAttr.getZ(i) * (0.8 + Math.random() * 0.4));
-          }
-        }
-        peakGeo.computeVertexNormals();
+        // 1. Chaîne de montagnes continue haute précision (1 seul draw call GPU = 0 lag)
+        const radialSegs = 360; // Résolution angulaire (1 sommet tous les degrés)
+        const ringSegs = 14;    // Détail des versants (pied -> crête -> arrière)
+        const innerR = PLAY_RADIUS - 4;
+        const outerR = PLAY_RADIUS + 145;
 
-        const peakMat = new THREE.MeshStandardMaterial({
-          color: 0x3b3f47,
+        const mountainGeo = new THREE.PlaneGeometry(1, 1, radialSegs, ringSegs);
+        const pos = mountainGeo.attributes.position;
+        const colors = new Float32Array(pos.count * 3);
+
+        // Bruit multi-octaves déterministe pour sculpter des crêtes naturelles
+        const hash1D = (n) => {
+          const x = Math.sin(n * 127.1) * 43758.5453;
+          return x - Math.floor(x);
+        };
+        const noise1D = (x) => {
+          const i = Math.floor(x);
+          const f = x - i;
+          const u = f * f * (3 - 2 * f);
+          return hash1D(i) * (1 - u) + hash1D(i + 1) * u;
+        };
+        const fbmRidge = (angle) => {
+          let val = 0;
+          let amp = 0.55;
+          let freq = 7.0;
+          for (let o = 0; o < 4; o++) {
+            // Crête adoucie (1 - |noise|) typique des massifs lunaires
+            const n = 1.0 - Math.abs(noise1D(angle * freq + o * 19.3) * 2.0 - 1.0);
+            val += n * n * amp;
+            freq *= 2.15;
+            amp *= 0.48;
+          }
+          return val;
+        };
+
+        for (let i = 0; i < pos.count; i++) {
+          // u in [0..1] autour du cercle, v in [0..1] du pied vers l'extérieur
+          const u = pos.getX(i) + 0.5;
+          const v = 0.5 - pos.getY(i);
+          const angle = u * Math.PI * 2;
+
+          const r = innerR + v * (outerR - innerR);
+          const wx = Math.cos(angle) * r;
+          const wz = Math.sin(angle) * r;
+
+          // Profil en cloche asymétrique (pente douce côté plaine, crête à v = 0.42)
+          const profile = Math.sin(Math.pow(v, 0.78) * Math.PI);
+          const ridgeH = fbmRidge(angle);
+          const subDetail = noise1D(angle * 48.0 + v * 9.0) * 3.2 * profile;
+
+          const peakHeight = (16.0 + ridgeH * 42.0) * profile + subDetail;
+          const wy = getCurvatureDrop(wx, wz) - 1.8 + peakHeight;
+
+          pos.setXYZ(i, wx, wy, wz);
+
+          // Dégradé minéral : pied sombre poussiéreux -> sommets gris clair éclairés
+          const shade = 0.22 + (peakHeight / 58.0) * 0.26 + (noise1D(angle * 60) - 0.5) * 0.04;
+          colors[i * 3] = shade;
+          colors[i * 3 + 1] = shade * 1.02;
+          colors[i * 3 + 2] = shade * 1.06;
+        }
+
+        mountainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        mountainGeo.computeVertexNormals();
+
+        const mountainMat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
           normalMap: normalTexture,
-          roughness: 0.94,
-          flatShading: true
+          normalScale: new THREE.Vector2(1.1, 1.1),
+          roughness: 0.96,
+          metalness: 0.02,
+          side: THREE.DoubleSide
         });
 
-        const mountainCount = 280;
-        for (let i = 0; i < mountainCount; i++) {
-          const angle = (i / mountainCount) * Math.PI * 2;
-          const r = PLAY_RADIUS + 7 + (i % 4) * 5.2;
-          const mx = Math.cos(angle) * r;
-          const mz = Math.sin(angle) * r;
-          const peak = new THREE.Mesh(peakGeo, peakMat);
-          peak.position.set(mx, getCurvatureDrop(mx, mz) + 8.5, mz);
-          peak.scale.set(1.3 + Math.random() * 1.2, 0.75 + Math.random() * 1.15, 1.3 + Math.random() * 1.2);
-          peak.rotation.y = Math.random() * Math.PI;
-          envGroup.add(peak);
-        }
-        scene.add(envGroup);
+        const mountainRingMesh = new THREE.Mesh(mountainGeo, mountainMat);
+        mountainRingMesh.receiveShadow = true;
+        scene.add(mountainRingMesh);
 
         function makeJaggedRockGeo(detail) {
           const g = new THREE.IcosahedronGeometry(1.0, detail);
